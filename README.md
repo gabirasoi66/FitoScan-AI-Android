@@ -15,10 +15,10 @@ Aplicația pregătește fotografiile pe dispozitiv cu `ImagePreprocessor`, const
 
 ## Compilarea și instalarea APK-ului
 
-Proiectul configurează `minSdk = 26` și `compileSdk = 35`. Cu o instalare Gradle compatibilă cu pluginul Android al proiectului și Android SDK 35, comanda de compilare din rădăcina proiectului este:
+Proiectul configurează `minSdk = 26` și `compileSdk = 35`. Cu JDK 17, Gradle 9.6.0, Android SDK 35 și Build Tools 36.0.0, comanda de compilare din rădăcina proiectului este:
 
 ```sh
 gradle :app:assembleDebug
 ```
 
-Dacă buildul reușește, găsiți APK-ul de test în `app/build/outputs/apk/debug/app-debug.apk`. Instalați acest fișier pe un telefon sau emulator Android compatibil. În revizia documentată lipsesc Gradle Wrapper (`gradlew`) și workflow-ul `.github/workflows/android-build.yml` menționat anterior.
+Dacă buildul reușește, găsiți APK-ul de test în `app/build/outputs/apk/debug/app-debug.apk`. Instalați acest fișier pe un telefon sau emulator Android compatibil. Depozitul conține workflow-ul [Build FitoScan AI Android APK](.github/workflows/main.yml), declanșat la push pe `main` sau manual. Dacă acea rulare reușește, artefactul se numește `FitoScan-AI-debug-APK`. Workflow-ul folosește comanda `gradle` disponibilă pe runner. Depozitul nu include Gradle Wrapper (`gradlew`).
