@@ -1,0 +1,64 @@
+name: FitoScan AI gallery acceptance
+on:
+  push:
+    branches: ['validare/galerie-multipla-ui-2026-11-29']
+    paths: ['.github/workflows/gallery-acceptance.yml', '.github/scripts/gallery-acceptance.py']
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build the exact candidate source
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git diff --exit-code d1546660919e9712195d3332f8142cd50ed3c986 HEAD -- app/ build.gradle.kts settings.gradle.kts gradle.properties
+          gradle --no-daemon :app:assembleDebug
+          sha256sum app/build/outputs/apk/debug/app-debug.apk | tee evidence/apk-sha256.txt
+      - name: Install and exercise the Android DocumentsUI selector
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          tool="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -x "$tool"
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          "$tool" --sdk_root="$sdk" 'platform-tools' 'emulator' "$image"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/fitoscan-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' > "$RUNNER_TEMP/fitoscan-avd-input.txt"
+          "$(dirname "$tool")/avdmanager" create avd --force --name fitoscan_gallery --package "$image" --path "$ANDROID_AVD_HOME/fitoscan_gallery.avd" < "$RUNNER_TEMP/fitoscan-avd-input.txt" > evidence/avd-create.log 2>&1
+          emulator -avd fitoscan_gallery -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'adb emu kill || true; kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell wm dismiss-keyguard
+          timeout 90 bash -c 'until adb shell "test -d /sdcard && mkdir -p /sdcard/Download"; do sleep 3; done'
+          adb install app/build/outputs/apk/debug/app-debug.apk | tee evidence/install.txt
+          grep -qx Success evidence/install.txt
+          python3 .github/scripts/gallery-acceptance.py
+      - name: Upload gallery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-Gallery-Acceptance
+          path: evidence/
+          if-no-files-found: error
