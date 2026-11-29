@@ -1,4 +1,4 @@
-name: FitoScan AI - offline photo acceptance R11
+name: FitoScan AI - offline photo acceptance R12
 on:
   push:
     branches: ['fitoscan-apk-test-2026-11-26']
@@ -298,24 +298,31 @@ jobs:
               buttons.sort(key=lambda n:int(re.findall(r'\d+',n.get('bounds',''))[1]))
               tap(buttons[0]); time.sleep(2)
           
+          def fixture_nodes(nodes,name):
+              # DocumentsUI grid cards expose filename plus size/date in content-desc.
+              # Exclude preview buttons, match filename boundary, never substring-match.
+              return [n for n in nodes if n.get('package','').endswith('documentsui')
+                      and n.get('enabled')=='true'
+                      and (n.get('text')==name or n.get('content-desc')==name
+                           or n.get('content-desc','').startswith(name+', '))
+                      and not n.get('resource-id','').endswith('/preview_icon')]
+
+          def download_root(nodes):
+              return [n for n in nodes if n.get('resource-id')=='android:id/title'
+                      and n.get('text','').strip().casefold() in ('downloads','descărcări')]
+
           def pick_image(name,tag):
               nodes=snapshot(tag+'-picker')
-              # The open-document picker may remember the Downloads root used by R10.
-              found=[n for n in nodes if n.get('text')==name or n.get('content-desc')==name]
-              if not found:
+              if not fixture_nodes(nodes,name):
                   roots=matching(nodes,['Show roots','Open navigation drawer','Afișați rădăcinile'])
                   assert len(roots)==1, 'Image picker roots not uniquely identified'
                   tap(roots[0]); nodes=snapshot(tag+'-roots')
-                  downloads=[n for n in nodes if n.get('text','').strip().casefold() in ('downloads','descărcări')]
-                  # In a drawer, use its root title, excluding toolbar/breadcrumb labels.
-                  specific=[n for n in downloads if 'root' in n.get('resource-id','').lower()]
-                  if specific: downloads=specific
-                  assert len(downloads)==1, 'Downloads root not uniquely identified'
+                  downloads=download_root(nodes)
+                  assert len(downloads)==1, 'Downloads drawer title not uniquely identified'
                   tap(downloads[0]); time.sleep(1)
               for i in range(8):
                   nodes=snapshot(tag+'-select-'+str(i))
-                  found=[n for n in nodes if n.get('text')==name]
-                  if not found: found=[n for n in nodes if n.get('content-desc')==name]
+                  found=fixture_nodes(nodes,name)
                   if len(found)==1: tap(found[0]); break
                   assert not found, 'Ambiguous fixture name in picker'
                   shell('input','swipe','360','1050','360','250','300'); time.sleep(.5)
