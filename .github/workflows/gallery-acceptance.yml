@@ -1,4 +1,4 @@
-name: FitoScan AI gallery acceptance
+name: FitoScan AI gallery acceptance on Android 16
 on:
   push:
     branches: ['validare/galerie-multipla-ui-2026-11-29']
@@ -37,7 +37,7 @@ jobs:
           test -x "$tool"
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          image='system-images;android-35;google_apis;x86_64'
+          image='system-images;android-36;google_apis;x86_64'
           "$tool" --sdk_root="$sdk" 'platform-tools' 'emulator' "$image"
           export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/fitoscan-avd"
@@ -50,6 +50,10 @@ jobs:
           timeout 240 adb wait-for-device
           timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
           adb shell input keyevent 82
+          adb shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | tee evidence/android-sdk.txt
+          grep -qx 16 evidence/android-release.txt
+          grep -qx 36 evidence/android-sdk.txt
           adb shell wm dismiss-keyguard
           timeout 90 bash -c 'until adb shell "test -d /sdcard && mkdir -p /sdcard/Download"; do sleep 3; done'
           adb install app/build/outputs/apk/debug/app-debug.apk | tee evidence/install.txt
@@ -59,6 +63,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FitoScan-Gallery-Acceptance
+          name: FitoScan-Gallery-Acceptance-Android16
           path: evidence/
           if-no-files-found: error
