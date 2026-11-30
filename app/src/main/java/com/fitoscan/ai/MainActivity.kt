@@ -2,6 +2,7 @@ package com.fitoscan.ai
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -9,7 +10,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var analyzeButton: Button
     private lateinit var counterText: TextView
     private var pendingCameraUri: Uri? = null
+    private var pendingCameraFile: File? = null
 
     companion object {
         private const val GALLERY_REQUEST = 101
@@ -232,22 +233,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun openCameraFullResolution() {
         if (selectedImages.size >= MAX_PHOTOS) {
-            Toast.makeText(this, "Ai selectat deja 4 fotografii.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Ați selectat deja 4 fotografii.", Toast.LENGTH_SHORT).show()
             return
         }
+        if (pendingCameraUri != null) return
         try {
-            val file = File.createTempFile("fitoscan_", ".jpg", getExternalFilesDir(Environment.DIRECTORY_PICTURES))
+            val directory = File(cacheDir, "camera")
+            check(directory.isDirectory || directory.mkdirs())
+            val file = File.createTempFile("fitoscan_", ".jpg", directory)
+            pendingCameraFile = file
             val uri = FileProvider.getUriForFile(this, "${applicationContext.packageName}.fileprovider", file)
             pendingCameraUri = uri
             val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                 putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                clipData = ClipData.newRawUri("FitoScan capture", uri)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivityForResult(intent, CAMERA_REQUEST)
-        } catch (e: Exception) {
-            pendingCameraUri = null
+        } catch (_: Exception) {
+            clearPendingCamera(deleteFile = true)
             Toast.makeText(this, "Camera nu poate fi deschisă.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun clearPendingCamera(deleteFile: Boolean) {
+        pendingCameraUri?.let { uri ->
+            runCatching {
+                revokeUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        if (deleteFile) pendingCameraFile?.delete()
+        pendingCameraUri = null
+        pendingCameraFile = null
     }
 
     private fun openGallery() {
@@ -271,13 +288,20 @@ class MainActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != Activity.RESULT_OK) {
-            if (requestCode == CAMERA_REQUEST) pendingCameraUri = null
+            if (requestCode == CAMERA_REQUEST) clearPendingCamera(deleteFile = true)
             return
         }
         when (requestCode) {
             CAMERA_REQUEST -> {
-                pendingCameraUri?.let { if (selectedImages.size < MAX_PHOTOS) selectedImages.add(it) }
-                pendingCameraUri = null
+                val uri = pendingCameraUri
+                val file = pendingCameraFile
+                val accepted = uri != null && file != null && file.isFile &&
+                    file.length() > 0L && selectedImages.size < MAX_PHOTOS
+                if (accepted && uri != null) selectedImages.add(uri)
+                clearPendingCamera(deleteFile = !accepted)
+                if (!accepted) {
+                    Toast.makeText(this, "Fotografia nu a fost salvată sau limita a fost atinsă.", Toast.LENGTH_LONG).show()
+                }
                 refreshPreview()
             }
             GALLERY_REQUEST -> {
