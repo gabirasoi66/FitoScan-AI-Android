@@ -117,6 +117,10 @@ def clear():
     verify(0)
 
 EVIDENCE.mkdir(exist_ok=True)
+# The API 26 test emulator needs a system UID for the protected broadcast.
+adb("root")
+adb("wait-for-device")
+assert shell("id", "-u").strip() == b"0", "API 26 emulator did not enable root ADB"
 shell("settings", "put", "global", "airplane_mode_on", "1")
 shell("am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true")
 shell("svc", "wifi", "disable")
