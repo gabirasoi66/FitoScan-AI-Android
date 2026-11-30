@@ -1,6 +1,7 @@
 package com.fitoscan.ai
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -254,10 +255,16 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Ai selectat deja 4 fotografii.", Toast.LENGTH_SHORT).show()
             return
         }
-        startActivityForResult(
-            Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply { type = "image/*" },
-            GALLERY_REQUEST
-        )
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        try {
+            startActivityForResult(intent, GALLERY_REQUEST)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Selectorul de fotografii nu este disponibil.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -274,13 +281,24 @@ class MainActivity : AppCompatActivity() {
                 refreshPreview()
             }
             GALLERY_REQUEST -> {
-                val uri = data?.data ?: return
-                if (selectedImages.contains(uri)) {
-                    Toast.makeText(this, "Această fotografie este deja adăugată.", Toast.LENGTH_SHORT).show()
-                } else if (selectedImages.size < MAX_PHOTOS) {
-                    selectedImages.add(uri)
+                val result = data ?: return
+                val candidates = result.clipData?.let { clip ->
+                    (0 until clip.itemCount).mapNotNull { index -> clip.getItemAt(index).uri }
+                } ?: listOfNotNull(result.data)
+                val newImages = candidates.distinct().filterNot { it in selectedImages }
+                val availableSlots = MAX_PHOTOS - selectedImages.size
+                val accepted = newImages.take(availableSlots)
+                if (accepted.isNotEmpty()) {
+                    selectedImages.addAll(accepted)
                     refreshPreview()
                 }
+
+                val message = when {
+                    newImages.size > availableSlots -> "Puteți adăuga cel mult 4 fotografii în total."
+                    newImages.size < candidates.size -> "Fotografiile deja selectate au fost omise."
+                    else -> null
+                }
+                if (message != null) Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
             }
         }
     }

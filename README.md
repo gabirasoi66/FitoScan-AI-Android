@@ -1,13 +1,21 @@
 # FitoScan–AI Android
 
-Stadiul codului sursă: **V1.11.1 – Corectare interfață**, conform [commitului din 8 octombrie 2026](https://github.com/gabirasoi66/FitoScan-AI-Android/commit/7dcc0369f93f0d807efb3de027e2ae74908a1f93).
+Baza codului sursă: **V1.11.1 – Corectare interfață**, conform [commitului din 8 octombrie 2026](https://github.com/gabirasoi66/FitoScan-AI-Android/commit/7dcc0369f93f0d807efb3de027e2ae74908a1f93).
 Versiunea proiectului și versiunea pachetului Android sunt distincte. În `app/build.gradle.kts`, pachetul are `versionName = "1.0"` și `versionCode = 1`.
 
 ## Scanarea pe telefon
 
-În ecranul **Scanare plantă**, puteți adăuga până la patru fotografii în total. În V1.11.1, selectorul din galerie preia câte o fotografie la fiecare deschidere și ignoră un URI deja adăugat. Puteți verifica previzualizările și elimina fotografiile individual sau pe toate odată.
+În ecranul **Scanare plantă**, puteți adăuga până la patru fotografii în total. În candidatul din ramura `validare/galerie-multipla-v1.11.1`, selectorul din galerie permite selecția simultană și cumulativă a maximum patru fotografii; URI-urile deja adăugate sunt omise. Puteți verifica previzualizările și elimina fotografiile individual sau pe toate odată.
 
 Codul include un flux de captură prin cameră. Configurarea completă a acestuia necesită declararea providerului asociat autorității de tip `<applicationId>.fileprovider`, absentă din manifestul acestei versiuni.
+
+## Validarea candidatului galerie multiplă
+
+- Codul galeriei: [d154666](https://github.com/gabirasoi66/FitoScan-AI-Android/commit/d1546660919e9712195d3332f8142cd50ed3c986), [PR #1](https://github.com/gabirasoi66/FitoScan-AI-Android/pull/1).
+- 6/6 teste Robolectric API 35, conform raportului din 28.11.2026.
+- 11/11 verificări în selectorul Android real pe fiecare dintre [Android 15/API 35](https://github.com/gabirasoi66/FitoScan-AI-Android/actions/runs/46242052635) și [Android 16/API 36](https://github.com/gabirasoi66/FitoScan-AI-Android/actions/runs/46277102003), inclusiv miniaturi, limită cumulativă, duplicate, anulare, eliminare și mod avion.
+- Testarea pe telefon fizic, API mai vechi, camera și analiza end-to-end rămân deschise. Compatibilitatea minimă declarată nu înseamnă validarea tuturor dispozitivelor.
+- APK debug candidat, nu release public. APK-urile construite în CI nu au aceeași amprentă binară ca APK-ul candidat arhivat; sursa aplicației și configurația build au fost comparate în CI cu d154666.
 
 ## Analiza AI
 
