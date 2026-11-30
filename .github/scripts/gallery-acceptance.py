@@ -117,7 +117,8 @@ def clear():
     verify(0)
 
 EVIDENCE.mkdir(exist_ok=True)
-shell("cmd", "connectivity", "airplane-mode", "enable")
+shell("settings", "put", "global", "airplane_mode_on", "1")
+shell("am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true")
 shell("svc", "wifi", "disable")
 shell("svc", "data", "disable")
 shell("wm", "size", "900x1500")
