@@ -1,0 +1,42 @@
+name: FitoScan camera candidate build
+on:
+  push:
+    branches: ['validare/camera-fileprovider-2026-11-30']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build candidate and verify debug signature
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          gradle --no-daemon :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          sha256sum "$apk" | tee evidence/apk-sha256.txt
+          git rev-parse HEAD | tee evidence/commit.txt
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$signer"
+          "$signer" verify --verbose "$apk" | tee evidence/apksigner.txt
+      - name: Archive debug candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-camera-debug-candidate
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            evidence/
+          if-no-files-found: error
