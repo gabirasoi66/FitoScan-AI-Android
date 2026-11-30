@@ -7,14 +7,14 @@ Versiunea proiectului și versiunea pachetului Android sunt distincte. În `app/
 
 În ecranul **Scanare plantă**, puteți adăuga până la patru fotografii în total. În candidatul din ramura `validare/galerie-multipla-v1.11.1`, selectorul din galerie permite selecția simultană și cumulativă a maximum patru fotografii; URI-urile deja adăugate sunt omise. Puteți verifica previzualizările și elimina fotografiile individual sau pe toate odată.
 
-Codul include un flux de captură prin cameră. Configurarea completă a acestuia necesită declararea providerului asociat autorității de tip `<applicationId>.fileprovider`, absentă din manifestul acestei versiuni.
+În candidatul separat `validare/camera-fileprovider-2026-11-30`, captura delegată folosește un FileProvider neexportat, cu acces temporar strict la subdirectorul privat `cache/camera/`. Capturile anulate sau fără fișier sunt respinse; limita cumulativă de patru fotografii rămâne aplicată. Permisiunea CAMERA nu este declarată, deoarece aplicația delegă capturarea unei aplicații de cameră externe. Compilarea și validarea efectivă a camerei, inclusiv testele de regresie ale galeriei pe acest candidat, rămân de confirmat.
 
 ## Validarea candidatului galerie multiplă
 
 - Codul galeriei: [d154666](https://github.com/gabirasoi66/FitoScan-AI-Android/commit/d1546660919e9712195d3332f8142cd50ed3c986), [PR #1](https://github.com/gabirasoi66/FitoScan-AI-Android/pull/1).
 - 6/6 teste Robolectric API 35, conform raportului din 28.11.2026.
 - 11/11 verificări în selectorul Android real pe fiecare dintre [Android 15/API 35](https://github.com/gabirasoi66/FitoScan-AI-Android/actions/runs/46242052635) și [Android 16/API 36](https://github.com/gabirasoi66/FitoScan-AI-Android/actions/runs/46277102003), inclusiv miniaturi, limită cumulativă, duplicate, anulare, eliminare și mod avion.
-- Testarea pe telefon fizic, API mai vechi, camera și analiza end-to-end rămân deschise. Compatibilitatea minimă declarată nu înseamnă validarea tuturor dispozitivelor.
+- Testarea pe telefon fizic, API mai vechi, camera și analiza end-to-end rămân deschise. Rezultatele galeriei de mai sus aparțin candidatului d154666, nu noului patch de cameră. Compatibilitatea minimă declarată nu înseamnă validarea tuturor dispozitivelor.
 - APK debug candidat, nu release public. APK-urile construite în CI nu au aceeași amprentă binară ca APK-ul candidat arhivat; sursa aplicației și configurația build au fost comparate în CI cu d154666.
 
 ## Analiza AI
