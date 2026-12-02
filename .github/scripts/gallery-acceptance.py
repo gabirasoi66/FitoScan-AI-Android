@@ -78,10 +78,11 @@ def verify(count):
     button = label("ANALIZEAZĂ PLANTA", package=PACKAGE)
     assert button.get("enabled") == str(count != 0).lower(), button.attrib
 
-def verify_previews(numbers):
+def inspect_previews(numbers, *, require_all=True, evidence_tag=''):
     # The photo strip is horizontally scrollable. Collect visible colors at
     # both ends, rather than assuming four thumbnails fit the viewport.
     remaining = set(numbers)
+    observed = set()
     def inspect():
         data = adb("exec-out", "screencap")
         width, height, pixel_format = struct.unpack_from("<III", data)
@@ -92,6 +93,7 @@ def verify_previews(numbers):
         for number in list(remaining):
             if pixels.count(bytes(COLORS[number - 1])) >= 1500:
                 remaining.remove(number)
+                observed.add(number)
     strip = wait_for(lambda n: n.get("package") == PACKAGE
                      and n.get("class") == "android.widget.HorizontalScrollView",
                      "photo strip")
@@ -103,18 +105,25 @@ def verify_previews(numbers):
         time.sleep(0.7)
     swipe(left, right)
     inspect()
-    (EVIDENCE / ("previews-" + "-".join(map(str,numbers)) + "-left.png")).write_bytes(adb("exec-out", "screencap", "-p"))
+    (EVIDENCE / ("previews-" + evidence_tag + "-".join(map(str,numbers)) + "-left.png")).write_bytes(adb("exec-out", "screencap", "-p"))
     try:
         for index in range(3):
             if not remaining:
                 break
             swipe(right, left)
             inspect()
-            (EVIDENCE / ("previews-" + "-".join(map(str,numbers)) + f"-scroll{index}.png")).write_bytes(adb("exec-out", "screencap", "-p"))
-        assert not remaining, f"Preview fixture(s) missing after scrolling: {sorted(remaining)}"
+            (EVIDENCE / ("previews-" + evidence_tag + "-".join(map(str,numbers)) + f"-scroll{index}.png")).write_bytes(adb("exec-out", "screencap", "-p"))
+        if require_all:
+            assert not remaining, f"Preview fixture(s) missing after scrolling: {sorted(remaining)}"
     finally:
         swipe(left, right)
         swipe(left, right)
+    return observed
+
+
+def verify_previews(numbers):
+    return inspect_previews(numbers)
+
 
 def open_picker():
     tap(label("Alege din galerie", package=PACKAGE))
@@ -202,9 +211,15 @@ def main():
     verify(0)
     result("cancel-empty")
     select([1, 2, 3, 4])
+    verify(4)
+    before = inspect_previews([1, 2, 3, 4], evidence_tag="before-remove-")
     tap(label("Elimină", package=PACKAGE))
     verify(3)
-    select([1])
+    after = inspect_previews([1, 2, 3, 4], require_all=False, evidence_tag="after-remove-")
+    assert len(after) == 3 and after < before, (before, after)
+    removed = next(iter(before - after))
+    print(f"Removed fixture {removed}; restoring the same fixture", flush=True)
+    select([removed])
     verify(4)
     verify_previews([1, 2, 3, 4])
     result("remove-one-and-readd")

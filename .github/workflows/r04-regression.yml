@@ -1,7 +1,7 @@
-name: FitoScan R04 gallery regression and camera acceptance
+name: FitoScan R04 API26 removal identity retest
 on:
   push:
-    branches: ['validare/camera-r04-regresii-2026-12-01']
+    branches: ['validare/camera-r04-api26-retest-2026-12-02']
     paths: ['.github/workflows/r04-regression.yml', '.github/scripts/gallery-acceptance.py', '.github/scripts/camera-acceptance.py']
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 35, 36]
+        api: [26]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +77,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: FitoScan-R04-Regression-API${{ matrix.api }}
+          name: FitoScan-R04-R06-Retest-API${{ matrix.api }}
           path: evidence/
           if-no-files-found: error
