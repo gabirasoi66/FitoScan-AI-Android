@@ -1,0 +1,82 @@
+name: FitoScan I01 exact APK gallery and camera acceptance
+on:
+  push:
+    branches: ['validare/i01-apk-regresii-2026-12-02']
+    paths: ['.github/workflows/i01-regression.yml', '.github/scripts/gallery-acceptance.py', '.github/scripts/camera-acceptance.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gallery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35, 36]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download exact I01 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: FitoScan-AI-Integrated-I01-APK
+          run-id: 46876264747
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify pinned binary and test scripts
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          echo '0b1f3b3e59019d9e4507e53833a6399b1983a7b9f874411da2f5be1e9b1fe967  candidate/FitoScan-AI-Integrated-Test.apk' | sha256sum -c -
+          sha256sum candidate/FitoScan-AI-Integrated-Test.apk | tee evidence/apk-sha256.txt
+          python3 -m py_compile .github/scripts/gallery-acceptance.py .github/scripts/camera-acceptance.py
+      - name: Install and exercise the Android DocumentsUI selector
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          tool="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -x "$tool"
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-${{ matrix.api }};google_apis;x86_64'
+          "$tool" --sdk_root="$sdk" 'platform-tools' 'emulator' "$image"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/fitoscan-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' > "$RUNNER_TEMP/fitoscan-avd-input.txt"
+          "$(dirname "$tool")/avdmanager" create avd --force --name fitoscan_gallery --package "$image" --path "$ANDROID_AVD_HOME/fitoscan_gallery.avd" < "$RUNNER_TEMP/fitoscan-avd-input.txt" > evidence/avd-create.log 2>&1
+          emulator -avd fitoscan_gallery -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back virtualscene > evidence/emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'adb emu kill || true; kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.release | tr -d '\r' | tee evidence/android-release.txt
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | tee evidence/android-sdk.txt
+          grep -qx '${{ matrix.api }}' evidence/android-sdk.txt
+          timeout 90 bash -c 'until adb shell "test -d /sdcard && mkdir -p /sdcard/Download"; do sleep 3; done'
+          adb install candidate/FitoScan-AI-Integrated-Test.apk | tee evidence/install.txt
+          grep -qx Success evidence/install.txt
+          set +e
+          python3 .github/scripts/gallery-acceptance.py 2>&1 | tee evidence/gallery.log
+          gallery_status=${PIPESTATUS[0]}
+          camera_status=0
+          if [[ '${{ matrix.api }}' == '35' ]]; then
+            python3 .github/scripts/camera-acceptance.py 2>&1 | tee evidence/camera.log
+            camera_status=${PIPESTATUS[0]}
+          fi
+          set -e
+          printf 'gallery=%s\ncamera=%s\n' "$gallery_status" "$camera_status" | tee evidence/status.txt
+          test "$gallery_status" -eq 0
+          test "$camera_status" -eq 0
+      - name: Upload gallery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-I01-Regression-API${{ matrix.api }}
+          path: evidence/
+          if-no-files-found: error
