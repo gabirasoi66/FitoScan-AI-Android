@@ -1,4 +1,4 @@
-name: FitoScan AI - offline photo PDF acceptance R13
+name: FitoScan AI - offline photo PDF acceptance R14
 on:
   push:
     branches: ['fitoscan-apk-test-2026-11-26']
@@ -262,7 +262,8 @@ jobs:
           (E/'R10-Caz-A.pdf').write_bytes(data)
           text=subprocess.check_output(['pdftotext','-layout',str(E/'R10-Caz-A.pdf'),'-'],timeout=30).decode('utf-8')
           (E/'r10-pdf-text.txt').write_text(text)
-          normalized=' '.join(text.split())
+          import unicodedata
+          normalized=' '.join(unicodedata.normalize('NFKC',text).split())
           for label in ['Tomate CI','Ferma Test CI','Solar CI','Observatie sintetica CI','Reevaluare A unu','Reevaluare A doi','Istoric monitorizare']:
               assert label in normalized, 'Missing PDF content: '+label
           assert normalized.index('Reevaluare A unu')<normalized.index('Reevaluare A doi'), 'PDF chronology incorrect'
@@ -396,7 +397,8 @@ jobs:
           report=E/'R13-Caz-A-cu-fotografie.pdf'; report.write_bytes(data)
           text=subprocess.check_output(['pdftotext','-layout',str(report),'-'],timeout=30).decode('utf-8')
           (E/'r13-pdf-text.txt').write_text(text)
-          normalized=' '.join(text.split())
+          import unicodedata
+          normalized=' '.join(unicodedata.normalize('NFKC',text).split())
           for label in ['Tomate CI','Ferma Test CI','Solar CI','Observatie sintetica CI','Reevaluare A unu','Reevaluare A doi','Istoric monitorizare','Fotografia 1','atașată de utilizator']:
               assert label in normalized, 'Missing PDF content: '+label
           assert normalized.index('Fotografia 1')<normalized.index('Istoric monitorizare')<normalized.index('Reevaluare A unu')<normalized.index('Reevaluare A doi')
