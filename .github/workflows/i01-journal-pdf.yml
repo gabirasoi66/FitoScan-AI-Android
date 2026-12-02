@@ -1,0 +1,442 @@
+name: FitoScan I01 exact APK offline journal and PDF acceptance
+on:
+  push:
+    branches: ['validare/i01-jurnal-pdf-2026-12-02']
+    paths: ['.github/workflows/i01-journal-pdf.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download exact validated APK
+        uses: actions/download-artifact@v4
+        with:
+          name: FitoScan-AI-Integrated-I01-APK
+          run-id: 46876264747
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify APK hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '0b1f3b3e59019d9e4507e53833a6399b1983a7b9f874411da2f5be1e9b1fe967  candidate/FitoScan-AI-Integrated-Test.apk' | sha256sum -c -
+      - name: Start API 35 emulator and test offline photo PDF
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          tools="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -x "$tools"
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          "$tools" --sdk_root="$sdk" 'platform-tools' 'emulator' "$image"
+          export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/fitoscan-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager="$(dirname "$tools")/avdmanager"
+          printf 'no\n' > "$RUNNER_TEMP/fitoscan-avd-input.txt"
+          "$avdmanager" create avd --force --name fitoscan_ci --package "$image" --path "$ANDROID_AVD_HOME/fitoscan_ci.avd" < "$RUNNER_TEMP/fitoscan-avd-input.txt" > evidence/avd-create.log 2>&1
+          "$avdmanager" list avd > evidence/avd-list.txt
+          emulator -list-avds | tee evidence/emulator-list.txt
+          test -f "$ANDROID_AVD_HOME/fitoscan_ci.ini"
+          grep -qx fitoscan_ci evidence/emulator-list.txt
+          emulator -avd fitoscan_ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'adb emu kill || true; kill "$emu_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for i in $(seq 1 120); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "::error::Emulator process exited before ADB connected"
+              tail -n 60 evidence/emulator.log
+              exit 1
+            fi
+            if adb get-state 2>/dev/null | grep -qx device; then ready=1; break; fi
+            sleep 3
+          done
+          test "$ready" = 1
+          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings get global airplane_mode_on | tr -d '\r' | grep -qx 1
+          adb install candidate/FitoScan-AI-Integrated-Test.apk | tee evidence/install.txt
+          grep -qx Success evidence/install.txt
+          pkg=com.fitoscan.ai.integrated
+          activity="$pkg/com.fitoscan.ai.MainActivity"
+          adb logcat -c
+          for i in 1 2; do
+            adb shell am force-stop "$pkg"
+            adb shell am start -W -n "$activity" | tee "evidence/start-$i.txt"
+            grep -q 'Status: ok' "evidence/start-$i.txt"
+            sleep 8
+            adb shell pidof "$pkg" > "evidence/pid-$i.txt"
+            adb shell dumpsys activity activities > "evidence/activity-$i.txt"
+            grep -E 'mResumedActivity|topResumedActivity' "evidence/activity-$i.txt" | grep -F "$pkg"
+            adb exec-out screencap -p > "evidence/start-$i.png"
+            adb shell uiautomator dump /sdcard/fitoscan-ui.xml
+            adb pull /sdcard/fitoscan-ui.xml "evidence/ui-$i.xml"
+          done
+          command -v pdftotext >/dev/null || { sudo apt-get update && sudo apt-get install -y poppler-utils; }
+          python3 - <<'PYJOURNAL'
+          import json, re, subprocess, time, xml.etree.ElementTree as ET
+          from pathlib import Path
+          E=Path('evidence'); E.mkdir(exist_ok=True)
+          PKG='com.fitoscan.ai.integrated'; ACT=PKG+'/com.fitoscan.ai.MainActivity'
+          
+          def adb(*args):
+              return subprocess.check_output(['adb',*args],stderr=subprocess.STDOUT,timeout=30)
+          
+          def shell(*args): return adb('shell',*args)
+          
+          def snapshot(name):
+              shell('uiautomator','dump','/sdcard/fitoscan-journal.xml')
+              data=adb('exec-out','cat','/sdcard/fitoscan-journal.xml')
+              (E/(name+'.xml')).write_bytes(data)
+              (E/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+              return list(ET.fromstring(data).iter('node'))
+          
+          def node_match(n,label): return label.casefold() in n.get('text','').casefold() or label.casefold() in n.get('content-desc','').casefold()
+          def require(nodes,label):
+              assert any(node_match(n,label) for n in nodes), 'Missing UI label: '+label
+          
+          def tap(n):
+              x1,y1,x2,y2=map(int,re.findall(r'\d+',n.get('bounds','')))
+              assert x2>x1 and y2>y1
+              shell('input','tap',str((x1+x2)//2),str((y1+y2)//2)); time.sleep(.6)
+          
+          def click(nodes,label):
+              candidates=[n for n in nodes if node_match(n,label) and n.get('clickable')=='true']
+              exact=[n for n in candidates if label.casefold().strip() in (n.get('text','').casefold().strip(), n.get('content-desc','').casefold().strip())]
+              if exact: candidates=exact
+              assert len(candidates)==1, f'Expected one clickable {label}, found {len(candidates)}'
+              tap(candidates[0])
+          
+          def edit(nodes,hint,value):
+              candidates=[n for n in nodes if n.get('class')=='android.widget.EditText' and node_match(n,hint)]
+              assert len(candidates)==1, 'Missing or ambiguous edit: '+hint
+              tap(candidates[0]); shell('input','text',value.replace(' ','%s')); time.sleep(.3)
+          
+          def journal_data():
+              raw=adb('exec-out','run-as',PKG,'cat','shared_prefs/fitoscan_journal.xml')
+              root=ET.fromstring(raw); return json.loads(root.find("string[@name='cases']").text)
+          
+          # Larger logical viewport reduces keyboard/scroll interference, still an isolated emulator.
+          shell('wm','size','720x1280'); shell('wm','density','200')
+          shell('am','force-stop',PKG); shell('am','start','-W','-n',ACT); time.sleep(2)
+          click(snapshot('journal-home'),'Jurnal')
+          nodes=snapshot('journal-empty'); require(nodes,'Nu există încă niciun caz salvat')
+          click(nodes,'CAZ NOU'); nodes=snapshot('journal-form'); require(nodes,'Caz manual')
+          click(nodes,'Salvați'); nodes=snapshot('journal-invalid'); require(nodes,'Caz manual')
+          fields=[('Fermă / beneficiar','Ferma Test CI'),('Parcelă / solar / livadă','Solar CI'),('Cultură','Tomate CI'),('Observație (nu diagnostic AI)','Observatie sintetica CI')]
+          for i,(hint,value) in enumerate(fields):
+              edit(snapshot('journal-field-'+str(i)),hint,value)
+          # Hide keyboard only when visible, not the dialog itself.
+          ime=shell('dumpsys','input_method').decode(errors='replace')
+          if re.search(r'\bmInputShown=true\b|\bmIsInputViewShown=true\b',ime): shell('input','keyevent','4'); time.sleep(.5)
+          nodes=snapshot('journal-completed-form'); require(nodes,'Caz manual'); click(nodes,'Salvați')
+          nodes=snapshot('journal-saved'); require(nodes,'Tomate CI'); require(nodes,'Observație a utilizatorului')
+          cases=journal_data(); assert len(cases)==1,cases
+          c=cases[0]; assert (c['farm'],c['parcel'],c['crop'],c['assessment'],c['origin'])==('Ferma Test CI','Solar CI','Tomate CI','Observatie sintetica CI','MANUAL'),c
+          shell('am','force-stop',PKG); shell('am','start','-W','-n',ACT); time.sleep(2)
+          click(snapshot('journal-relaunch-home'),'Jurnal'); nodes=snapshot('journal-restored'); require(nodes,'Tomate CI'); require(nodes,'Observatie sintetica CI')
+          assert journal_data()==cases, 'Persisted case changed after force-stop/relaunch'
+          assert shell('settings','get','global','airplane_mode_on').strip()==b'1'
+          (E/'journal-result.txt').write_text('PASS: empty form rejected, one synthetic MANUAL case saved offline, UI and stored fields match, same case visible and unchanged after process restart. No AI request.\n')
+          print((E/'journal-result.txt').read_text())
+          
+          # R9: exercise two independent cases, each with two manual follow-ups.
+          def hide_keyboard():
+              ime=shell('dumpsys','input_method').decode(errors='replace')
+              if re.search(r'\bmInputShown=true\b|\bmIsInputViewShown=true\b',ime):
+                  shell('input','keyevent','4'); time.sleep(.5)
+          
+          def prefs_data(name):
+              raw=adb('exec-out','run-as',PKG,'cat','shared_prefs/'+name+'.xml')
+              return {n.get('name'):json.loads(n.text) for n in ET.fromstring(raw).findall('string')}
+          
+          def open_history(crop,tag):
+              snapshot(tag)
+              root=ET.parse(E/(tag+'.xml')).getroot()
+              parents={child:parent for parent in root.iter() for child in parent}
+              matches=[n for n in root.iter('node') if n.get('text')==crop]
+              assert len(matches)==1, 'Expected one case card: '+crop
+              card=parents[matches[0]]
+              click(list(card.iter('node')),'DESCHIDE ISTORICUL')
+              require(snapshot(tag+'-history'),crop)
+          
+          def follow_up(note,tag):
+              edit(snapshot(tag+'-input'),'Observație, intervenție efectuată, evoluție',note)
+              hide_keyboard()
+              click(snapshot(tag+'-ready'),'SALVAȚI OBSERVAȚIA')
+              require(snapshot(tag+'-saved'),note)
+          
+          def back_to_journal(tag):
+              for i in range(5):
+                  nodes=snapshot(tag+'-'+str(i))
+                  if any(node_match(n,'ÎNAPOI') and n.get('clickable')=='true' for n in nodes):
+                      click(nodes,'ÎNAPOI'); require(snapshot(tag+'-journal'),'Jurnal FitoScan'); return
+                  shell('input','swipe','360','1050','360','250','300'); time.sleep(.5)
+              raise AssertionError('Could not locate journal back button')
+          
+          case_a=cases[0]
+          open_history(case_a['crop'],'r9-a')
+          require(snapshot('r9-a-empty'),'Nu există reevaluări salvate')
+          follow_up('Reevaluare A unu','r9-a-1')
+          follow_up('Reevaluare A doi','r9-a-2')
+          back_to_journal('r9-a-back')
+          assert journal_data()==[case_a], 'Original case changed after follow-ups'
+          click(snapshot('r9-b-new'),'CAZ NOU')
+          fields_b=[('Fermă / beneficiar','Ferma B CI'),('Parcelă / solar / livadă','Livada B CI'),('Cultură','Mar B CI'),('Observație (nu diagnostic AI)','Observatie B CI')]
+          for i,(hint,value) in enumerate(fields_b):
+              edit(snapshot('r9-b-field-'+str(i)),hint,value)
+          hide_keyboard()
+          click(snapshot('r9-b-ready'),'Salvați')
+          require(snapshot('r9-b-saved'),'Mar B CI')
+          case_list=journal_data(); assert len(case_list)==2 and case_list[1]==case_a
+          case_b=case_list[0]
+          assert (case_b['farm'],case_b['parcel'],case_b['crop'],case_b['assessment'],case_b['origin'])==('Ferma B CI','Livada B CI','Mar B CI','Observatie B CI','MANUAL')
+          assert case_a['id']!=case_b['id']
+          open_history(case_b['crop'],'r9-b')
+          require(snapshot('r9-b-empty'),'Nu există reevaluări salvate')
+          follow_up('Reevaluare B unu','r9-b-1')
+          follow_up('Reevaluare B doi','r9-b-2')
+          back_to_journal('r9-b-back')
+          assert journal_data()==case_list
+          monitoring=prefs_data('fitoscan_monitoring_v1')
+          assert set(monitoring)=={'case_'+case_a['id'],'case_'+case_b['id']}
+          for case,letter in [(case_a,'A'),(case_b,'B')]:
+              entries=monitoring['case_'+case['id']]
+              assert [e['note'] for e in entries]==[f'Reevaluare {letter} doi',f'Reevaluare {letter} unu']
+              assert all(e['caseId']==case['id'] and e['source']=='USER_OBSERVED' and e['status']=='INSUFFICIENT_DATA' for e in entries)
+              assert len({e['id'] for e in entries})==2
+          shell('am','force-stop',PKG); shell('am','start','-W','-n',ACT); time.sleep(2)
+          click(snapshot('r9-relaunch-home'),'Jurnal')
+          assert journal_data()==case_list and prefs_data('fitoscan_monitoring_v1')==monitoring
+          open_history(case_b['crop'],'r9-b-restored'); require(snapshot('r9-b-restored-notes'),'Reevaluare B unu')
+          require(snapshot('r9-b-restored-notes-2'),'Reevaluare B doi')
+          back_to_journal('r9-b-restored-back')
+          open_history(case_a['crop'],'r9-a-restored'); require(snapshot('r9-a-restored-notes'),'Reevaluare A unu')
+          require(snapshot('r9-a-restored-notes-2'),'Reevaluare A doi')
+          assert shell('settings','get','global','airplane_mode_on').strip()==b'1'
+          (E/'monitoring-result.txt').write_text('PASS: two synthetic MANUAL cases, two isolated USER_OBSERVED follow-ups per case, original records unchanged, persistent data and UI after process restart. No AI request.\n')
+          print((E/'monitoring-result.txt').read_text())
+          
+          # R10: export case A via actual Android Storage Access Framework UI.
+          click(snapshot('r10-monitoring'),'FOTOGRAFII ȘI RAPORT PDF')
+          nodes=snapshot('r10-evidence'); require(nodes,'Fotografii și raport PDF'); require(nodes,'Tomate CI')
+          click(nodes,'SALVAȚI RAPORTUL PDF')
+          time.sleep(2)
+          nodes=snapshot('r10-document-picker')
+          # Choose Downloads explicitly, using only observed, unique UI elements.
+          def matching(nodes, labels):
+              return [n for n in nodes if n.get('clickable')=='true' and any(v.casefold()==n.get(k,'').strip().casefold() for v in labels for k in ('text','content-desc'))]
+          if not any(n.get('text','').strip().casefold() in ('downloads','descărcări') for n in nodes):
+              roots=matching(nodes,['Show roots','Open navigation drawer','Afișați rădăcinile'])
+              assert len(roots)==1, 'Document picker roots not uniquely identified'
+              tap(roots[0]); nodes=snapshot('r10-roots')
+              downloads=[n for n in nodes if n.get('text','').strip().casefold() in ('downloads','descărcări')]
+              assert len(downloads)==1, 'Downloads root not uniquely identified'
+              tap(downloads[0]); nodes=snapshot('r10-downloads')
+          fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+          assert len(fields)==1, 'Document filename field not uniquely identified'
+          # Filename generated by the application is unique on this fresh emulator.
+          filename=fields[0].get('text','')
+          assert re.fullmatch(r'FitoScan-\d+\.pdf',filename), 'Unexpected export filename: '+filename
+          saves=matching(nodes,['Save','Salvați','Salvează'])
+          assert len(saves)==1, 'Document save button not uniquely identified'
+          tap(saves[0])
+          for attempt in range(20):
+              time.sleep(1)
+              try:
+                  data=adb('exec-out','cat','/sdcard/Download/'+filename)
+                  if data.startswith(b'%PDF-') and data.rstrip().endswith(b'%%EOF'): break
+              except subprocess.CalledProcessError: pass
+          else: raise AssertionError('Complete PDF not found in Downloads')
+          (E/'R10-Caz-A.pdf').write_bytes(data)
+          text=subprocess.check_output(['pdftotext','-layout',str(E/'R10-Caz-A.pdf'),'-'],timeout=30).decode('utf-8')
+          (E/'r10-pdf-text.txt').write_text(text)
+          import unicodedata
+          normalized=' '.join(unicodedata.normalize('NFKC',text).split())
+          for label in ['Tomate CI','Ferma Test CI','Solar CI','Observatie sintetica CI','Reevaluare A unu','Reevaluare A doi','Istoric monitorizare']:
+              assert label in normalized, 'Missing PDF content: '+label
+          assert normalized.index('Reevaluare A unu')<normalized.index('Reevaluare A doi'), 'PDF chronology incorrect'
+          for label in ['Mar B CI','Ferma B CI','Reevaluare B unu','Reevaluare B doi']:
+              assert label not in normalized, 'Cross-case data in PDF: '+label
+          assert journal_data()==case_list and prefs_data('fitoscan_monitoring_v1')==monitoring, 'Export mutated journal'
+          assert shell('settings','get','global','airplane_mode_on').strip()==b'1'
+          require(snapshot('r10-export-return'),'Fotografii și raport PDF')
+          (E/'pdf-result.txt').write_text('PASS: case A PDF exported offline through Android document picker, expected text and chronology, no case B data, journal unchanged. No AI request.\n')
+          print((E/'pdf-result.txt').read_text())
+          
+          # R11: actual SAF image attachment, content hash deduplication and private persistence.
+          import hashlib, struct, zlib, copy
+          
+          def chunk(kind,data):
+              return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+          fixture=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',32,32,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\x00'+bytes([30,140,80])*32 for _ in range(32))))+chunk(b'IEND',b'')
+          sha=hashlib.sha256(fixture).hexdigest(); expected='evidence:'+sha
+          names=['R11-synthetic-A.png','R11-synthetic-copy.png']
+          for name in names:
+              local=E/name; local.write_bytes(fixture)
+              adb('push',str(local),'/sdcard/Download/'+name)
+              shell('am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/'+name)
+          time.sleep(3)
+          
+          def attach_initial(tag):
+              nodes=snapshot(tag+'-evidence')
+              section=[n for n in nodes if n.get('text','').startswith('Constatare inițială — ')]
+              assert len(section)==1, 'Initial observation header not uniquely visible'
+              y=int(re.findall(r'\d+',section[0].get('bounds',''))[3])
+              buttons=[n for n in nodes if n.get('text')=='ATAȘAȚI FOTOGRAFII' and n.get('clickable')=='true' and int(re.findall(r'\d+',n.get('bounds',''))[1])>=y]
+              assert buttons, 'Initial attachment button not visible'
+              buttons.sort(key=lambda n:int(re.findall(r'\d+',n.get('bounds',''))[1]))
+              tap(buttons[0]); time.sleep(2)
+          
+          def fixture_nodes(nodes,name):
+              # DocumentsUI grid cards expose filename plus size/date in content-desc.
+              # Exclude preview buttons, match filename boundary, never substring-match.
+              return [n for n in nodes if n.get('package','').endswith('documentsui')
+                      and n.get('enabled')=='true'
+                      and (n.get('text')==name or n.get('content-desc')==name
+                           or n.get('content-desc','').startswith(name+', '))
+                      and not n.get('resource-id','').endswith('/preview_icon')]
+          
+          def download_root(nodes):
+              return [n for n in nodes if n.get('resource-id')=='android:id/title'
+                      and n.get('text','').strip().casefold() in ('downloads','descărcări')]
+          
+          def pick_image(name,tag):
+              nodes=snapshot(tag+'-picker')
+              if not fixture_nodes(nodes,name):
+                  roots=matching(nodes,['Show roots','Open navigation drawer','Afișați rădăcinile'])
+                  assert len(roots)==1, 'Image picker roots not uniquely identified'
+                  tap(roots[0]); nodes=snapshot(tag+'-roots')
+                  downloads=download_root(nodes)
+                  assert len(downloads)==1, 'Downloads drawer title not uniquely identified'
+                  tap(downloads[0]); time.sleep(1)
+              for i in range(8):
+                  nodes=snapshot(tag+'-select-'+str(i))
+                  found=fixture_nodes(nodes,name)
+                  if len(found)==1: tap(found[0]); break
+                  assert not found, 'Ambiguous fixture name in picker'
+                  shell('input','swipe','360','1050','360','250','300'); time.sleep(.5)
+              else: raise AssertionError('Fixture not found: '+name)
+              # Single tap normally returns; some providers show an explicit Open button.
+              time.sleep(2)
+              nodes=snapshot(tag+'-after-select')
+              if not any(node_match(n,'Fotografii și raport PDF') for n in nodes):
+                  opens=matching(nodes,['Open','Select','Deschideți','Selectați'])
+                  assert len(opens)==1, 'Image picker did not return or offer one confirmation'
+                  tap(opens[0]); time.sleep(2)
+          
+          def wait_initial_count(count,tag):
+              for i in range(15):
+                  time.sleep(1)
+                  nodes=snapshot(tag+'-'+str(i))
+                  if any(n.get('text')==f'Constatare inițială — {count}/4' for n in nodes) and any(n.get('text')=='ATAȘAȚI FOTOGRAFII' and n.get('enabled')=='true' for n in nodes): return nodes
+              raise AssertionError('Expected initial count '+str(count))
+          
+          attach_initial('r11-first'); pick_image(names[0],'r11-first'); wait_initial_count(1,'r11-first-saved')
+          expected_cases=copy.deepcopy(case_list)
+          next(c for c in expected_cases if c['id']==case_a['id'])['photoUris']=[expected]
+          assert journal_data()==expected_cases, 'Photo reference or unrelated case changed'
+          assert prefs_data('fitoscan_monitoring_v1')==monitoring, 'Initial photo changed monitoring'
+          private='no_backup/case_evidence/'+sha
+          assert adb('exec-out','run-as',PKG,'cat',private)==fixture, 'Private image bytes differ'
+          attach_initial('r11-duplicate'); pick_image(names[1],'r11-duplicate'); wait_initial_count(1,'r11-duplicate-return')
+          assert journal_data()==expected_cases, 'Duplicate reference was added or case changed'
+          assert prefs_data('fitoscan_monitoring_v1')==monitoring
+          # Delete only synthetic external fixtures; app-private copy must survive.
+          for name in names: shell('rm','/sdcard/Download/'+name)
+          shell('am','force-stop',PKG); shell('am','start','-W','-n',ACT); time.sleep(2)
+          click(snapshot('r11-relaunch-home'),'Jurnal'); open_history(case_a['crop'],'r11-restored-case')
+          click(snapshot('r11-restored-history'),'FOTOGRAFII ȘI RAPORT PDF')
+          nodes=wait_initial_count(1,'r11-restored-photo')
+          require(nodes,'Fotografia 1 – Constatare inițială')
+          assert adb('exec-out','run-as',PKG,'cat',private)==fixture
+          assert journal_data()==expected_cases and prefs_data('fitoscan_monitoring_v1')==monitoring
+          assert shell('settings','get','global','airplane_mode_on').strip()==b'1'
+          (E/'photo-result.txt').write_text('PASS: one synthetic image imported via SAF into initial observation; byte-identical duplicate at different filename did not add reference; private bytes and thumbnail survive process restart and external fixture deletion; other case and monitoring unchanged. No AI request.\n')
+          print((E/'photo-result.txt').read_text())
+          
+          # R13: export the retained image after its external source has been removed.
+          # Only remove R10's synthetic output, already saved in evidence, to avoid a picker collision.
+          assert re.fullmatch(r'FitoScan-\d+\.pdf',filename)
+          shell('rm','/sdcard/Download/'+filename)
+          click(snapshot('r13-evidence'),'SALVAȚI RAPORTUL PDF')
+          time.sleep(2)
+          nodes=snapshot('r13-document-picker')
+          if not any(n.get('text','').strip().casefold() in ('downloads','descărcări') for n in nodes):
+              roots=matching(nodes,['Show roots','Open navigation drawer','Afișați rădăcinile'])
+              assert len(roots)==1, 'PDF picker roots not uniquely identified'
+              tap(roots[0]); nodes=snapshot('r13-roots')
+              downloads=download_root(nodes)
+              assert len(downloads)==1, 'PDF Downloads root not uniquely identified'
+              tap(downloads[0]); nodes=snapshot('r13-downloads')
+          fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+          assert len(fields)==1, 'PDF filename field not uniquely identified'
+          filename13=fields[0].get('text','')
+          assert re.fullmatch(r'FitoScan-\d+\.pdf',filename13),filename13
+          saves=matching(nodes,['Save','Salvați','Salvează'])
+          assert len(saves)==1, 'PDF save button not uniquely identified'
+          tap(saves[0])
+          for attempt in range(20):
+              time.sleep(1)
+              try:
+                  data=adb('exec-out','cat','/sdcard/Download/'+filename13)
+                  if data.startswith(b'%PDF-') and data.rstrip().endswith(b'%%EOF'): break
+              except subprocess.CalledProcessError: pass
+          else: raise AssertionError('Complete image PDF not found in Downloads')
+          report=E/'R13-Caz-A-cu-fotografie.pdf'; report.write_bytes(data)
+          text=subprocess.check_output(['pdftotext','-layout',str(report),'-'],timeout=30).decode('utf-8')
+          (E/'r13-pdf-text.txt').write_text(text)
+          import unicodedata
+          normalized=' '.join(unicodedata.normalize('NFKC',text).split())
+          for label in ['Tomate CI','Ferma Test CI','Solar CI','Observatie sintetica CI','Reevaluare A unu','Reevaluare A doi','Istoric monitorizare','Fotografia 1','atașată de utilizator']:
+              assert label in normalized, 'Missing PDF content: '+label
+          assert normalized.index('Fotografia 1')<normalized.index('Istoric monitorizare')<normalized.index('Reevaluare A unu')<normalized.index('Reevaluare A doi')
+          for label in ['Mar B CI','Ferma B CI','Reevaluare B unu','Reevaluare B doi','Fotografia 2','indisponibilă (referință']:
+              assert label not in normalized, 'Unexpected PDF content: '+label
+          listing=subprocess.check_output(['pdfimages','-list',str(report)],timeout=30)
+          (E/'r13-pdf-images.txt').write_bytes(listing)
+          # Poppler extracts actual embedded raster pixels. No assertion based solely on a caption.
+          subprocess.check_call(['pdfimages',str(report),str(E/'r13-image')],timeout=30)
+          def ppm_pixels(path):
+              raw=path.read_bytes()
+              m=re.match(rb'P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+(255)\s',raw)
+              assert m, 'Unexpected PPM encoding: '+str(path)
+              w,h=map(int,m.groups()[:2]); pixels=raw[m.end():]
+              assert len(pixels)==w*h*3
+              return w,h,pixels
+          rasters=[]
+          for p in sorted(E.glob('r13-image-*.ppm')):
+              w,h,pixels=ppm_pixels(p)
+              if (w,h)==(32,32) and all(abs(v-(30,140,80)[i%3])<=4 for i,v in enumerate(pixels)):
+                  rasters.append(p.name)
+          assert len(rasters)==1, 'Expected exactly one embedded fixture image: '+str(rasters)
+          subprocess.check_call(['pdftoppm','-r','100','-png',str(report),str(E/'r13-render')],timeout=60)
+          assert journal_data()==expected_cases and prefs_data('fitoscan_monitoring_v1')==monitoring, 'PDF export mutated journal'
+          assert adb('exec-out','run-as',PKG,'cat',private)==fixture, 'PDF export changed private image'
+          assert shell('settings','get','global','airplane_mode_on').strip()==b'1'
+          require(snapshot('r13-export-return'),'Fotografii și raport PDF')
+          (E/'photo-pdf-result.txt').write_text('PASS: offline PDF contains the actual retained fixture raster, correct case and chronological observations, no cross-case data, no duplicate image caption, unchanged journal and private image. No AI request.\n')
+          print((E/'photo-pdf-result.txt').read_text())
+          PYJOURNAL
+          adb logcat -d -b crash > evidence/crash.log
+          if grep -F 'Process: com.fitoscan.ai.integrated' evidence/crash.log; then exit 1; fi
+          printf '%s\n' 'PASS: exact APK installed and launched twice in API 35 emulator, airplane mode; no candidate process crash observed.' > evidence/result.txt
+      - name: Archive smoke test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-I01-journal-pdf-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
