@@ -1,0 +1,37 @@
+name: FitoScan R07 local transport acceptance
+on:
+  push:
+    branches: ['validare/apitransport-r07-2026-12-02']
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Run local contract and mock transport tests
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/commit.txt
+          gradle --no-daemon :app:testDebugUnitTest --tests com.fitoscan.ai.AnalysisTransportTest 2>&1 | tee evidence/tests.log
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-R07-Transport-Local
+          path: |
+            evidence/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: error

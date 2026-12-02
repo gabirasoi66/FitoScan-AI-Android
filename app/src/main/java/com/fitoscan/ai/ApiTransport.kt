@@ -10,27 +10,35 @@ import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class ApiTransport {
-    private val client = OkHttpClient.Builder()
+class ApiTransport internal constructor(
+    private val client: OkHttpClient,
+    private val endpoint: String
+) {
+    constructor() : this(OkHttpClient.Builder()
         .connectTimeout(NetworkConfig.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(NetworkConfig.READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(NetworkConfig.READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
+        .build(), NetworkConfig.BASE_URL + NetworkConfig.ANALYZE_PATH)
 
     fun postJson(jsonBody: String, callback: (Result<String>) -> Unit) {
         val request = Request.Builder()
-            .url(NetworkConfig.BASE_URL + NetworkConfig.ANALYZE_PATH)
+            .url(endpoint)
             .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = callback(Result.failure(e))
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    val body = it.body?.string().orEmpty()
-                    if (it.isSuccessful) callback(Result.success(body))
-                    else callback(Result.failure(IOException("HTTP ${it.code}: $body")))
+                val result = try {
+                    response.use {
+                        val body = it.body?.string().orEmpty()
+                        if (it.isSuccessful) Result.success(body)
+                        else Result.failure(IOException("HTTP ${it.code}"))
+                    }
+                } catch (e: IOException) {
+                    Result.failure(e)
                 }
+                callback(result)
             }
         })
     }
