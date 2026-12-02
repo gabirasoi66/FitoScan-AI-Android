@@ -1,0 +1,153 @@
+name: FitoScan AI - integrated candidate I01
+on:
+  push:
+    branches: ['validare/apk-integrat-2026-12-02']
+    paths: ['.github/workflows/fitoscan-integrated-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7dcc0369f93f0d807efb3de027e2ae74908a1f93
+          persist-credentials: false
+      - name: Reconstruct and verify both source lines
+        shell: bash
+        run: |
+          set -euo pipefail
+          A=b2d9151381f7fff8e5dc871ddcf856889140c305
+          B=632cabda78c9e41067566be1df6575f958b4316d
+          git fetch --no-tags --depth=1 origin "$A" "$B" "$GITHUB_SHA"
+          test "$(git rev-parse "$A^{commit}")" = "$A"
+          test "$(git rev-parse "$B^{commit}")" = "$B"
+          export A B
+          mkdir -p integration-evidence
+          git show "$GITHUB_SHA:.github/workflows/fitoscan-integrated-candidate.yml" > integration-evidence/workflow.yml
+          python3 - <<'PY'
+          import base64, hashlib, io, os, pathlib, re, subprocess, zipfile
+          P=pathlib.Path
+          A,B=os.environ['A'],os.environ['B']
+          def git(*args):
+              return subprocess.check_output(['git',*args])
+          wf=git('show',A+':.github/workflows/fitoscan-apk-candidat.yml').decode()
+          payload=wf.split("<<'FITOSCAN_PATCH_PAYLOAD'\n",1)[1].split('\n          FITOSCAN_PATCH_PAYLOAD',1)[0]
+          raw=base64.b64decode(''.join(payload.split()),validate=True)
+          assert hashlib.sha256(raw).hexdigest()=='5d0a18ba435701aaa47773d286bc860364738290f5bdbbf7e34fcd6e6355f9d1'
+          z=zipfile.ZipFile(io.BytesIO(raw))
+          assert z.testzip() is None
+          for name in sorted(n for n in z.namelist() if n.startswith('patchuri/') and n.endswith('.patch')):
+              patch=z.read(name)
+              subprocess.run(['git','apply','--check','-'],input=patch,check=True)
+              subprocess.run(['git','apply','-'],input=patch,check=True)
+          for line in z.read('SHA256SUMS.txt').decode().splitlines():
+              expected,file=line.split(maxsplit=1)
+              p=P(file.removeprefix('fisiere_actualizate/'))
+              assert hashlib.sha256(p.read_bytes()).hexdigest()==expected,str(p)
+          src='app/src/main/java/com/fitoscan/ai/'
+          expected_blobs={
+              src+'MainActivity.kt':'0556fea48dac660e7861a1018bb2f45c9e71949a',
+              src+'ApiTransport.kt':'7e681577f773563c782c6abba544db9d3c913e08',
+              'app/build.gradle.kts':'c26183cabc76b684a51bbe34d252ee311ae820b5',
+              'app/src/main/res/xml/file_paths.xml':'b7524dcfb993007a12d8890a855566294f3df234',
+              'app/src/test/java/com/fitoscan/ai/AnalysisTransportTest.kt':'977f5f616c3863b38b930770144e46796e3a6913',
+          }
+          def source(path):
+              assert git('rev-parse',B+':'+path).decode().strip()==expected_blobs[path],path
+              return git('show',B+':'+path)
+          def once(text,old,new):
+              assert text.count(old)==1,old
+              return text.replace(old,new,1)
+          p=P(src+'MainActivity.kt')
+          a=p.read_text()
+          b=source(src+'MainActivity.kt').decode()
+          start='    private fun openCameraFullResolution() {'
+          end='    private fun refreshPreview() {'
+          for s in (a,b):
+              assert s.count(start)==s.count(end)==1 and s.index(start)<s.index(end)
+          a=a[:a.index(start)]+b[b.index(start):b.index(end)]+a[a.index(end):]
+          for old in ['import android.Manifest\n','import android.content.pm.PackageManager\n','import android.os.Environment\n','        private const val CAMERA_PERMISSION_REQUEST = 103\n']:
+              a=once(a,old,'')
+          a=once(a,'import android.app.Activity\n','import android.app.Activity\nimport android.content.ActivityNotFoundException\n')
+          a=once(a,'    private var pendingCameraUri: Uri? = null\n','    private var pendingCameraUri: Uri? = null\n    private var pendingCameraFile: File? = null\n')
+          assert 'CAMERA_PERMISSION_REQUEST' not in a and 'Manifest.permission.CAMERA' not in a
+          assert a[a.index(start):a.index(end)]==b[b.index(start):b.index(end)]
+          p.write_text(a)
+          for path in expected_blobs:
+              if path==src+'MainActivity.kt': continue
+              p=P(path); p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(source(path))
+          manifest=P('app/src/main/AndroidManifest.xml')
+          s=once(manifest.read_text(),'    <uses-permission android:name="android.permission.CAMERA" />\n','')
+          s=once(s,'@xml/fitoscan_camera_paths','@xml/file_paths')
+          s=once(s,'android:label="FitoScan-AI"','android:label="FitoScan-AI Integrated Test"')
+          assert 'android:name=".CaseEvidenceActivity" android:exported="false"' in s
+          manifest.write_text(s)
+          P('app/src/main/res/xml/fitoscan_camera_paths.xml').unlink()
+          p=P('app/build.gradle.kts')
+          s=once(p.read_text(),'    defaultConfig {','    buildTypes {\n        getByName("debug") { applicationIdSuffix = ".integrated" }\n    }\n    defaultConfig {')
+          s=once(s,'versionName = "1.0"','versionName = "1.11.1-integrated-test"')
+          p.write_text(s)
+          p=P('build.gradle.kts')
+          p.write_text(once(p.read_text(),'    id("org.jetbrains.kotlin.android") version "2.4.10" apply false\n',''))
+          assert 'org.jetbrains.kotlin.android' not in P('app/build.gradle.kts').read_text()
+          p=P('README.md')
+          p.write_text(p.read_text()+'\n## Integrated test I01\nCamera/gallery from R04, transport from R07, journal/evidence/PDF from I-III. Isolated debug package com.fitoscan.ai.integrated. Candidate only; acceptance on this exact APK is required.\n')
+          files=sorted(p for p in P('app/src').rglob('*') if p.is_file())+[P(x) for x in ('app/build.gradle.kts','build.gradle.kts','settings.gradle.kts','README.md')]
+          checks=''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p)+'\n' for p in files)
+          P('integration-evidence/source-SHA256SUMS.txt').write_text(checks)
+          with zipfile.ZipFile('integration-evidence/integrated-source.zip','w',zipfile.ZIP_DEFLATED) as out:
+              for p in files: out.write(p,str(p))
+              out.writestr('SOURCE-SHA256SUMS.txt',checks)
+          print('Pinned sources reconstructed and verified; build and tests still required.')
+          PY
+          git diff --check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.0'
+          cache-disabled: true
+      - name: Ensure SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/36.0.0/apksigner" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+            test -x "$manager"
+            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;36.0.0'
+          fi
+      - name: Test mock transport and build integrated debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee integration-evidence/build.log
+      - name: Verify APK signature and identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apk-output
+          cp app/build/outputs/apk/debug/app-debug.apk apk-output/FitoScan-AI-Integrated-Test.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose apk-output/FitoScan-AI-Integrated-Test.apk | tee integration-evidence/signature.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging apk-output/FitoScan-AI-Integrated-Test.apk > integration-evidence/badging.txt
+          grep -F "package: name='com.fitoscan.ai.integrated'" integration-evidence/badging.txt
+          (cd apk-output && sha256sum FitoScan-AI-Integrated-Test.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FitoScan-AI-Integrated-I01-APK
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FitoScan-AI-Integrated-I01-Evidence
+          path: |
+            integration-evidence/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
